@@ -1,0 +1,5 @@
+- name: install patroni pg
+  ansible.builtin.include_tasks: install/patroni.yml
+
+- name: install pgbouncer
+  ansible.builtin.include_tasks: install/pgbouncer.yml

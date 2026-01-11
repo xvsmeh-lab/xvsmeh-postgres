@@ -1,0 +1,63 @@
+---
+# Deploy Control
+postgresql_deploy_control: 'all' # all | pg | bouncer
+
+# Patroni-Postgres Parameters
+postgresql_patroni_etcd_hosts: ["192.168.56.201"] # инстанс на котором стоит etcd для pg le
+postgresql_patroni_postgresql_major_version: 17
+postgresql_patroni_apt_repo_url: https://apt.postgresql.org/pub/repos/apt  # https://apt-archive.postgresql.org/pub/repos/apt для ubuntu <= 20.04
+postgresql_patroni_data_dir: /home/common/patroni # папка data для pg
+
+postgresql_patroni_superuser_login: patroni-user         # postgres owner/superuser
+postgresql_patroni_superuser_password: patronipassword
+
+postgresql_patroni_replication_login: patroni-replicator # replicator
+postgresql_patroni_replication_password: patronipassword
+
+postgresql_consumer_name: xvsmeh-lab # имя сервиса, для которого создается база
+postgresql_consumer_password: password # пароль сервиса, для которого создается база
+postgresql_number_of_buckets: 128 # число бакетов в шарде
+postgresql_environment_name: local
+
+postgresql_users: # авторизация пользователей
+  - name: xvsmeh
+    password: xvsmehpw
+
+postgresql_patroni_postgres_parameters:
+  wal_level: replica
+  unix_socket_directories: '.'
+  synchronous_commit: "on"
+  hot_standby: "on"
+  synchronous_standby_names: "*"
+
+# не самые важные параметры
+postgresql_patroni_apt_key_url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+
+postgresql_patroni_python_venv_name: pg
+postgresql_patroni_python_venv_path: "/usr/local/share/venv/{{ postgresql_patroni_python_venv_name }}"
+postgresql_patroni_systemd_dir: /etc/systemd/system
+
+postgresql_patroni_patroni_config_path: /etc/patroni
+postgresql_patroni_patroni_config_file_path: "{{ postgresql_patroni_patroni_config_path }}/patroni.yml"
+postgresql_patroni_postgresql_remote_user: postgres
+
+# Pooler Parameters
+postgresql_pgbouncer_enabled: true                 # включить установку pgbouncer
+postgresql_pgbouncer_port: 6432                    # порт пулера
+postgresql_pgbouncer_listen_addr: "0.0.0.0"
+postgresql_pgbouncer_auth_type: "md5"              
+postgresql_pgbouncer_pool_mode: "transaction"      # transaction — самый эффективный
+postgresql_pgbouncer_max_client_conn: 100
+postgresql_pgbouncer_default_pool_size: 40
+postgresql_pgbouncer_reserve_pool_size: 5
+postgresql_pgbouncer_reserve_pool_timeout: 5
+
+postgresql_pgbouncer_user: "pg-bouncer"
+postgresql_pgbouncer_password: "pgbouncer"  # сильный пароль
+
+# Директории и файлы
+postgresql_pgbouncer_config_dir: /etc/pgbouncer
+postgresql_pgbouncer_config_file: "{{ postgresql_pgbouncer_config_dir }}/pgbouncer.ini"
+postgresql_pgbouncer_userlist_file: "{{ postgresql_pgbouncer_config_dir }}/userlist.txt"
+postgresql_pgbouncer_log_file: /var/log/postgresql/pgbouncer.log
+postgresql_pgbouncer_pid_file: /var/run/postgresql/pgbouncer.pid

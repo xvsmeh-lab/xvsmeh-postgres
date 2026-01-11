@@ -1,0 +1,19 @@
+- name: set default deployment control
+  set_fact:
+    postgresql_deploy_control: "{{ postgresql_deploy_control | default('all') }}"
+
+- name: install highly available pg
+  include_tasks: install.yml
+  when: postgresql_deploy_control == 'all'
+
+- name: install pg-patroni only
+  include_tasks: install/patroni.yml
+  when: postgresql_deploy_control == 'pg'
+
+- name: install pgbouncer only
+  include_tasks: install/pgbouncer.yml
+  when: postgresql_deploy_control == 'bouncer'
+
+- name: remove postgersql
+  include_tasks: rollback.yml
+  when: postgresql_deploy_control == 'remove'

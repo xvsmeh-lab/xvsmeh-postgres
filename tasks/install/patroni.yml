@@ -1,0 +1,276 @@
+---
+- name: ensure old postgresql repository file is absent
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/pgdg.list
+    state: absent
+
+- name: ensure old postgresql repository file (backport) is absent
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/pgdg-backports.list
+    state: absent
+
+- name: add postgresql apt repository
+  ansible.builtin.shell: |
+    sh -c 'echo "deb {{ postgresql_patroni_apt_repo_url }} {{ ansible_distribution_release }}-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+    wget --quiet -O - {{ postgresql_patroni_apt_key_url }} | sudo apt-key add -
+    apt-get update
+
+- name: install postgresql
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ postgresql_patroni_postgresql_major_version }}"
+      - "postgresql-contrib"
+    state: present
+    update_cache: true
+  register: postgresql_installation
+
+- name: stop postgresql
+  ansible.builtin.shell: |
+    systemctl stop postgresql
+  when: postgresql_installation.changed
+
+- name: create postgersql symlink
+  ansible.builtin.shell: |
+    ln -s {{ _postgresql_patroni_installation_dir }}/{{ postgresql_patroni_postgresql_major_version }}/bin/* /usr/sbin/
+  when: postgresql_installation.changed
+
+- name: install python packages
+  ansible.builtin.apt:
+    name:
+      - python3-pip
+      - python3-dev
+      - python3-venv
+      - libpq-dev
+      - jq
+    state: present
+    update_cache: true
+
+- name: remove python virtual environment
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_python_venv_path }}"
+    state: absent
+
+- name: create python venv directory if not exists
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_python_venv_path }}"
+    state: directory
+    mode: '0755'
+
+- name: create python virtual environment
+  ansible.builtin.shell: |
+    python3 -m venv {{ postgresql_patroni_python_venv_path }}
+
+- name: pip install patroni
+  ansible.builtin.pip:
+    name:
+      - patroni[etcd3, psycopg3]
+    virtualenv: "{{ postgresql_patroni_python_venv_path }}"
+
+- name: cleanup existing pg_store_plans directory
+  ansible.builtin.file:
+    path: /tmp/pg_store_plans
+    state: absent
+
+- name: install postgresql development packages
+  ansible.builtin.apt:
+    name:
+      - "postgresql-server-dev-{{ postgresql_patroni_postgresql_major_version }}"
+      - build-essential
+      - git
+    state: present
+
+- name: download and compile pg_store_plans
+  ansible.builtin.shell: |
+    cd /tmp
+    rm -rf pg_store_plans
+    git clone https://github.com/ossc-db/pg_store_plans.git
+    cd pg_store_plans
+    make USE_PGXS=1
+    sudo make USE_PGXS=1 install
+  notify: 
+    - cleanup temporary files
+    - cleanup development packages
+    - system cleanup
+
+- name: check if node name file exists
+  ansible.builtin.stat:
+    path: "{{ postgresql_patroni_patroni_config_path }}/node_name"
+  register: node_name_file
+
+- name: load existing node name
+  ansible.builtin.slurp:
+    src: "{{ postgresql_patroni_patroni_config_path }}/node_name"
+  register: saved_node_name
+  when: node_name_file.stat.exists
+
+- name: set node name from file
+  ansible.builtin.set_fact:
+    unique_node_name: "{{ saved_node_name.content | b64decode | trim }}"
+  when: node_name_file.stat.exists
+
+- name: generate unique node name with digits only
+  ansible.builtin.set_fact:
+    unique_node_name: "{{ postgresql_environment_name }}postgres-{{ 100000 | random }}"
+  when: not node_name_file.stat.exists
+
+- name: create patroni directory if not exists
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_patroni_config_path }}"
+    state: directory
+    mode: '0755'
+  when: not node_name_file.stat.exists
+
+- name: save unique node name to file
+  ansible.builtin.copy:
+    content: "{{ unique_node_name }}"
+    dest: "{{ postgresql_patroni_patroni_config_path }}/node_name"
+    mode: '0644'
+    owner: "{{ postgresql_patroni_postgresql_remote_user }}"
+    group: "{{ postgresql_patroni_postgresql_remote_user }}"
+  when: not node_name_file.stat.exists
+
+- name: create postgresql data directory if not exists
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_data_dir }}/{{unique_node_name}}"
+    state: directory
+    mode: '0700'
+    group: "{{ postgresql_patroni_postgresql_remote_user }}"
+    owner: "{{ postgresql_patroni_postgresql_remote_user }}"
+
+- name: create systemd unit file
+  ansible.builtin.template:
+    src: "patroni.service.j2"
+    dest: "{{ postgresql_patroni_systemd_dir }}/patroni.service"
+    owner: "{{ postgresql_patroni_postgresql_remote_user }}"
+    group: "{{ postgresql_patroni_postgresql_remote_user }}"
+    mode: '0664'
+  register: patroni_restart
+
+- name: create patroni config file
+  ansible.builtin.template:
+    src: "patroni.yml.j2"
+    dest: "{{ postgresql_patroni_patroni_config_file_path }}"
+    owner: "{{ postgresql_patroni_postgresql_remote_user }}"
+    group: "{{ postgresql_patroni_postgresql_remote_user }}"
+    mode: '0664'
+  vars:
+    unique_node_name: "{{ unique_node_name }}"
+  register: patroni_restart
+
+- name: restart patroni
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    systemctl enable patroni
+    systemctl restart patroni
+  when: patroni_restart.changed
+
+- name: wait for Patroni to become available
+  ansible.builtin.uri:
+    url: "http://{{ ansible_host }}:8008/health"
+    method: GET
+  register: patroni_status
+  until: patroni_status.status == 200
+  retries: 100
+  delay: 10
+
+- name: fetch master node name
+  ansible.builtin.shell: |
+    {{ postgresql_patroni_python_venv_path }}/bin/patronictl -c {{ postgresql_patroni_patroni_config_file_path }} list -f json | \
+    jq -r '.[] | select(.Role == "Leader") | .Member'
+  register: master_node_name_query
+  retries: 5
+  delay: 10 
+
+- name: set is_master_node
+  ansible.builtin.set_fact:
+    is_master_node: "{{ master_node_name_query.stdout == unique_node_name }}"
+
+- name: wait for PostgreSQL to accept connections
+  ansible.builtin.shell: |
+    {{ postgresql_patroni_python_venv_path }}/bin/patronictl -c {{ postgresql_patroni_patroni_config_file_path }} list -f json | jq -e '.[] | select(.Member == "'{{ unique_node_name }}'") | .State == "running"'
+  args:
+    executable: /bin/bash
+  register: patroni_member_status
+  until: patroni_member_status.stdout != ""
+  retries: 60
+  delay: 10
+  when: is_master_node
+  
+- name: create postgresql role # юзер создается на postgres
+  community.postgresql.postgresql_user:
+    name: "{{ postgresql_consumer_name }}-user"
+    password: "{{ postgresql_consumer_password }}"
+    state: present
+    login_host: "127.0.0.1"
+    login_user: "{{ postgresql_patroni_superuser_login }}"
+    login_password: "{{ postgresql_patroni_superuser_password }}"
+    login_db: "postgres"
+  vars:
+    ansible_python_interpreter: "{{ postgresql_patroni_python_venv_path }}/bin/python"
+  when: is_master_node
+
+- name: create postgresql database # этому юзеру также даются права на его базу
+  community.postgresql.postgresql_db:
+    name: "{{ postgresql_consumer_name }}"
+    owner: "{{ postgresql_consumer_name }}-user"
+    state: present
+    login_host: "127.0.0.1"
+    login_user: "{{ postgresql_patroni_superuser_login }}"
+    login_password: "{{ postgresql_patroni_superuser_password }}"
+  vars:
+    ansible_python_interpreter: "{{ postgresql_patroni_python_venv_path }}/bin/python"
+  when: is_master_node
+
+- name: create postgresql users
+  community.postgresql.postgresql_user:
+    name: "{{ item.name }}"
+    password: "{{ item.password }}"
+    state: present
+    login_host: "127.0.0.1"
+    login_user: "{{ postgresql_patroni_superuser_login }}"
+    login_password: "{{ postgresql_patroni_superuser_password }}"
+    login_db: "{{ postgresql_consumer_name }}" # созданные пользователи имеют доступ на подключение к базе их сервиса
+  loop: "{{ postgresql_users }}"
+  vars:
+    ansible_python_interpreter: "{{ postgresql_patroni_python_venv_path }}/bin/python"
+  when: is_master_node
+
+- name: create user for PgBouncer
+  community.postgresql.postgresql_user:
+    name: "{{ postgresql_pgbouncer_user }}"
+    password: "{{ postgresql_pgbouncer_password }}"
+    state: present
+    login_host: "127.0.0.1"
+    login_user: "{{ postgresql_patroni_superuser_login }}"
+    login_password: "{{ postgresql_patroni_superuser_password }}"
+    login_db: "{{ postgresql_consumer_name }}"
+  vars:
+    ansible_python_interpreter: "{{ postgresql_patroni_python_venv_path }}/bin/python"
+  when: is_master_node and postgresql_pgbouncer_enabled | default(true)
+
+- name: create bucket schemas
+  community.postgresql.postgresql_query:
+    query: "create schema if not exists bucket_{{ item }} authorization \"{{ postgresql_consumer_name }}-user\";"
+    login_db: "{{ postgresql_consumer_name }}"
+    login_host: "127.0.0.1"
+    login_user: "{{ postgresql_patroni_superuser_login }}"
+    login_password: "{{ postgresql_patroni_superuser_password }}"
+  vars:
+    ansible_python_interpreter: "{{ postgresql_patroni_python_venv_path }}/bin/python"
+  loop: "{{ range(0, postgresql_number_of_buckets | int) | list }}"
+  when: is_master_node
+
+- name: install postgresql extensions
+  community.postgresql.postgresql_ext:
+    name: "pg_store_plans"
+    state: present
+    login_db: "{{ postgresql_consumer_name }}"
+    login_host: "127.0.0.1"
+    login_user: "{{ postgresql_patroni_superuser_login }}"
+    login_password: "{{ postgresql_patroni_superuser_password }}"
+  vars:
+    ansible_python_interpreter: "{{ postgresql_patroni_python_venv_path }}/bin/python"
+  when: is_master_node
+
+- name: cleanup
+  ansible.builtin.meta: flush_handlers

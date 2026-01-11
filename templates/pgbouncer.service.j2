@@ -1,0 +1,14 @@
+[Unit]
+Description=PgBouncer connection pooler
+After=network.target
+
+[Service]
+User=postgres
+Group=postgres
+ExecStart=/usr/sbin/pgbouncer {{ postgresql_pgbouncer_config_file }}
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

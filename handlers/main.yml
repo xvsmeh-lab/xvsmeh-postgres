@@ -1,0 +1,34 @@
+---
+- name: cleanup temporary files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/pg_store_plans
+
+- name: cleanup development packages
+  ansible.builtin.apt:
+    name:
+      - "postgresql-server-dev-{{ postgresql_patroni_postgresql_major_version }}"
+      - build-essential
+      - git
+      - python3-dev
+      - libpq-dev
+    state: absent
+  when: cleanup_development_packages | default(false)
+
+- name: system cleanup
+  ansible.builtin.shell: |
+    apt-get autoremove -y
+    apt-get autoclean
+    apt-get clean
+    journalctl --vacuum-time=1d
+
+- name: daemon reload
+  ansible.builtin.systemd:
+    daemon_reload: yes
+
+- name: restart pgbouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    state: restarted

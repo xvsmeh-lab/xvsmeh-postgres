@@ -1,0 +1,58 @@
+- name: Install PgBouncer
+  ansible.builtin.apt:
+    name: pgbouncer
+    state: present
+    update_cache: true
+  when: postgresql_pgbouncer_enabled | default(true)
+
+- name: Create PgBouncer directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: postgres
+    mode: '0755'
+  loop:
+    - "{{ postgresql_pgbouncer_config_dir }}"
+    - /var/log/postgresql
+  when: postgresql_pgbouncer_enabled | default(true)
+
+- name: Deploy PgBouncer userlist (clients like owner, service, users)
+  ansible.builtin.template:
+    src: pgbouncer_userlist.txt.j2
+    dest: "{{ postgresql_pgbouncer_userlist_file }}"
+    owner: root
+    group: postgres
+    mode: '0640'
+  when: postgresql_pgbouncer_enabled | default(true)
+  notify: restart pgbouncer
+
+- name: Deploy PgBouncer config (as client to Postgres with bouncer-user creds)
+  ansible.builtin.template:
+    src: pgbouncer.ini.j2
+    dest: "{{ postgresql_pgbouncer_config_file }}"
+    owner: root
+    group: postgres
+    mode: '0644'
+  when: postgresql_pgbouncer_enabled | default(true)
+  notify: restart pgbouncer
+
+- name: Deploy PgBouncer systemd unit
+  ansible.builtin.template:
+    src: pgbouncer.service.j2
+    dest: /etc/systemd/system/pgbouncer.service
+    owner: root
+    group: root
+    mode: '0644'
+  when: postgresql_pgbouncer_enabled | default(true)
+  notify:
+    - daemon reload
+    - restart pgbouncer
+
+- name: Start PgBouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    state: started
+    enabled: yes
+    daemon_reload: yes
+  when: postgresql_pgbouncer_enabled | default(true)

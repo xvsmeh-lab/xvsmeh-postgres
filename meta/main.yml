@@ -1,0 +1,8 @@
+galaxy_info:
+  license: ""
+  author: xvsmeh
+  description: This role installs and configures Patroni Postgres cluster with PgBouncer
+  company: xvsmeh-lab
+  galaxy_tags: []
+  min_ansible_version: "2.1"
+dependencies: []

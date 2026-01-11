@@ -1,0 +1,5 @@
+"{{ postgresql_patroni_superuser_login }}" "{{ postgresql_patroni_superuser_password }}"  # owner
+"{{ postgresql_consumer_name }}-user" "{{ postgresql_consumer_password }}"  # сервис
+{% for user in postgresql_users %}
+"{{ user.name }}" "{{ user.password }}"  # юзеры
+{% endfor %}

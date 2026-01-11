@@ -1,0 +1,146 @@
+# tasks/rollback.yml
+---
+- name: Stop and disable patroni service
+  ansible.builtin.systemd:
+    name: patroni
+    state: stopped
+    enabled: no
+  ignore_errors: yes
+
+- name: Stop postgresql service
+  ansible.builtin.systemd:
+    name: postgresql
+    state: stopped
+    enabled: no
+  ignore_errors: yes
+
+- name: Remove patroni systemd unit file
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_systemd_dir }}/patroni.service"
+    state: absent
+
+- name: Remove patroni configuration file
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_patroni_config_file_path }}"
+    state: absent
+
+- name: Remove patroni configuration directory
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_patroni_config_path }}"
+    state: absent
+  ignore_errors: yes
+
+- name: Remove node name file
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_patroni_config_path }}/node_name"
+    state: absent
+  ignore_errors: yes
+
+- name: Remove PostgreSQL data directories
+  ansible.builtin.shell: |
+    find {{ postgresql_patroni_data_dir }} -name "{{ postgresql_environment_name }}postgres-*" -type d -exec rm -rf {} + 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  ignore_errors: yes
+
+- name: Remove PostgreSQL data directory (if empty)
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_data_dir }}"
+    state: absent
+  ignore_errors: yes
+
+- name: Remove pg_store_plans extension files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/pg_store_plans
+    - /usr/lib/postgresql/{{ postgresql_patroni_postgresql_major_version }}/lib/pg_store_plans.so
+    - /usr/share/postgresql/{{ postgresql_patroni_postgresql_major_version }}/extension/pg_store_plans*
+  ignore_errors: yes
+
+- name: Remove python virtual environment
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_python_venv_path }}"
+    state: absent
+
+- name: Remove python venv directory
+  ansible.builtin.file:
+    path: "{{ postgresql_patroni_python_venv_path | dirname }}"
+    state: absent
+  when: postgresql_patroni_python_venv_path | dirname != "/"
+  ignore_errors: yes
+
+- name: Remove installed packages
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ postgresql_patroni_postgresql_major_version }}"
+      - "postgresql-contrib"
+      - "postgresql-server-dev-{{ postgresql_patroni_postgresql_major_version }}"
+      - python3-pip
+      - python3-dev
+      - python3-venv
+      - libpq-dev
+      - jq
+      - build-essential
+      - git
+    state: absent
+    purge: yes
+    autoremove: yes
+  ignore_errors: yes
+
+- name: Remove PostgreSQL repository file
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/pgdg.list
+    state: absent
+
+- name: Remove PostgreSQL backports repository file
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/pgdg-backports.list
+    state: absent
+
+- name: Remove PostgreSQL GPG key
+  ansible.builtin.shell: |
+    apt-key del ACCC4CF8 2>/dev/null || true
+  ignore_errors: yes
+
+- name: Clean apt cache
+  ansible.builtin.shell: |
+    apt-get clean
+    apt-get autoclean
+    apt-get autoremove -y
+  ignore_errors: yes
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: yes
+
+- name: Remove postgresql symlinks
+  ansible.builtin.shell: |
+    find /usr/sbin -lname "{{ _postgresql_patroni_installation_dir }}/{{ postgresql_patroni_postgresql_major_version }}/bin/*" -delete 2>/dev/null || true
+  ignore_errors: yes
+
+- name: Remove created users from system (optional)
+  ansible.builtin.user:
+    name: "{{ postgresql_patroni_postgresql_remote_user }}"
+    state: absent
+    remove: yes
+  when: postgresql_patroni_postgresql_remote_user != "root" and postgresql_patroni_postgresql_remote_user != "postgres"
+  ignore_errors: yes
+
+- name: Clean up temporary files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/pg_store_plans
+    - /tmp/pg_store_plans.tar.gz
+  ignore_errors: yes
+
+- name: System cleanup
+  ansible.builtin.shell: |
+    journalctl --vacuum-time=1d 2>/dev/null || true
+  ignore_errors: yes
+
+- name: Run cleanup handlers
+  ansible.builtin.meta: flush_handlers
